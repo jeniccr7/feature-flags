@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Feature Check · Feature Flags</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 560px; margin: 40px auto; padding: 0 16px; color: #1a1a1a; }
+    h1 { font-size: 1.4rem; }
+    section { border: 1px solid #ddd; border-radius: 8px; padding: 20px; margin-bottom: 20px; }
+    label { display: block; margin: 8px 0 4px; font-size: 0.9rem; }
+    input, select { width: 100%; padding: 8px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 4px; }
+    button { margin-top: 12px; padding: 8px 16px; border: 0; border-radius: 4px; background: #2563eb; color: #fff; cursor: pointer; }
+    button:hover { background: #1d4ed8; }
+    button.secondary { background: #6b7280; }
+    .msg { margin-top: 10px; font-size: 0.9rem; }
+    .msg.error { color: #b91c1c; }
+    .hidden { display: none; }
+    .muted { color: #666; font-size: 0.85rem; }
+    .tabs button { background: none; color: #2563eb; text-decoration: underline; margin: 0 8px 0 0; padding: 0; }
+    .result { margin-top: 16px; padding: 16px; border-radius: 8px; font-size: 1.1rem; text-align: center; }
+    .result.on { background: #dcfce7; color: #15803d; }
+    .result.off { background: #fee2e2; color: #b91c1c; }
+  </style>
+</head>
+<body>
+  <h1>Feature Check</h1>
+  <p class="muted">Check whether a feature is enabled for your organization.</p>
+
+  <section id="authBox">
+    <div class="tabs">
+      <button onclick="showTab('login')">Log in</button>
+      <button onclick="showTab('signup')">Sign up</button>
+    </div>
+
+    <div id="loginTab">
+      <h2>Log in</h2>
+      <label>Email</label>
+      <input id="loginEmail" />
+      <label>Password</label>
+      <input id="loginPassword" type="password" />
+      <button id="loginBtn">Log in</button>
+    </div>
+
+    <div id="signupTab" class="hidden">
+      <h2>Sign up</h2>
+      <label>Organization</label>
+      <select id="signupOrg"></select>
+      <label>Email</label>
+      <input id="signupEmail" />
+      <label>Password (min 6 chars)</label>
+      <input id="signupPassword" type="password" />
+      <button id="signupBtn">Create account</button>
+    </div>
+
+    <div id="authMsg" class="msg"></div>
+  </section>
+
+  <section id="checkBox" class="hidden">
+    <h2>Is a feature on?</h2>
+    <label>Feature key</label>
+    <input id="featureKey" placeholder="e.g. dark_mode" />
+    <button id="checkBtn">Check feature</button>
+    <div id="result" class="result hidden"></div>
+    <div style="margin-top:16px;">
+      <button id="logoutBtn" class="secondary">Log out</button>
+    </div>
+  </section>
+
+  <script>
+    const API = 'http://localhost:4000';
+    let token = null;
+
+    const $ = (id) => document.getElementById(id);
+
+    async function api(path, options = {}) {
+      const res = await fetch(API + path, {
+        ...options,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: 'Bearer ' + token } : {}),
+          ...(options.headers || {}),
+        },
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || 'Request failed');
+      return body;
+    }
+
+    function showTab(which) {
+      $('loginTab').classList.toggle('hidden', which !== 'login');
+      $('signupTab').classList.toggle('hidden', which !== 'signup');
+      $('authMsg').textContent = '';
+      if (which === 'signup') loadOrgs();
+    }
+
+    async function loadOrgs() {
+      try {
+        const orgs = await api('/organizations/public');
+        $('signupOrg').innerHTML = orgs.length
+          ? orgs.map((o) => `<option value="${o.id}">${o.name}</option>`).join('')
+          : '<option value="">No organizations yet</option>';
+      } catch (e) {
+        $('signupOrg').innerHTML = '<option value="">Could not load</option>';
+      }
+    }
+
+    function authError(e) {
+      const m = $('authMsg');
+      m.className = 'msg error';
+      m.textContent = e.message;
+    }
+
+    $('loginBtn').onclick = async () => {
+      try {
+        const data = await api('/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ email: $('loginEmail').value, password: $('loginPassword').value }),
+        });
+        if (data.role !== 'end_user') throw new Error('This page is for end users. Admins use the admin app.');
+        token = data.token;
+        enterApp();
+      } catch (e) { authError(e); }
+    };
+
+    $('signupBtn').onclick = async () => {
+      try {
+        const data = await api('/auth/signup', {
+          method: 'POST',
+          body: JSON.stringify({
+            email: $('signupEmail').value,
+            password: $('signupPassword').value,
+            org_id: Number($('signupOrg').value),
+            role: 'end_user',
+          }),
+        });
+        token = data.token;
+        enterApp();
+      } catch (e) { authError(e); }
+    };
+
+    function enterApp() {
+      $('authBox').classList.add('hidden');
+      $('checkBox').classList.remove('hidden');
+    }
+
+    $('checkBtn').onclick = async () => {
+      const result = $('result');
+      result.classList.add('hidden');
+      try {
+        const key = encodeURIComponent($('featureKey').value.trim());
+        const data = await api('/flags/check?feature_key=' + key);
+        result.classList.remove('hidden');
+        if (data.enabled) {
+          result.className = 'result on';
+          result.textContent = `"${data.feature_key}" is ENABLED for your organization.`;
+        } else {
+          result.className = 'result off';
+          result.textContent = data.known
+            ? `"${data.feature_key}" is DISABLED for your organization.`
+            : `"${data.feature_key}" is not defined for your organization (treated as off).`;
+        }
+      } catch (e) {
+        result.classList.remove('hidden');
+        result.className = 'result off';
+        result.textContent = e.message;
+      }
+    };
+
+    $('logoutBtn').onclick = () => {
+      token = null;
+      $('checkBox').classList.add('hidden');
+      $('authBox').classList.remove('hidden');
+      $('result').classList.add('hidden');
+      showTab('login');
+    };
+  </script>
+</body>
+</html>
